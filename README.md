@@ -118,6 +118,19 @@ Trois questions, un modèle LightGBM par question, l'horizon (1 à 6 h) étant u
 | Garde-fous | mêmes features à l'entraînement et en prédiction (`src/ml/features.py`), vérifié par les tests pour chaque horizon |
 | Monitoring | à chaque collecte, les prévisions des 6 horizons sont enregistrées avec leurs features ; chaque jour : AUC vide/pleine, erreur sur les vélos et couverture **par jour et par horizon**, calibration, dérive des features (PSI) |
 
+Résultats du modèle en production (version `20261118T015511Z`, entraînée sur 34 jours, testée sur les jours suivants) :
+
+| Question | Horizon | LightGBM | Persistance | Habitudes |
+|---|---|---|---|---|
+| Vide (AUC ↑) | 1 h | **0,958** | 0,799 | 0,830 |
+| | 6 h | **0,892** | 0,693 | 0,816 |
+| Pleine (AUC ↑) | 1 h | **0,971** | 0,779 | 0,779 |
+| | 6 h | **0,909** | 0,622 | 0,781 |
+| Vélos (erreur moyenne ↓) | 1 h | 1,67 | **1,65** | 5,50 |
+| | 6 h | **3,91** | 4,98 | 5,46 |
+
+L'intervalle de 80 % contient 80 à 81 % des valeurs réelles à chaque horizon. À 1 h, la persistance reste imbattable sur le nombre de vélos : le modèle apporte son gain à partir de 2 h.
+
 Dans l'app (mode Temps réel) : choix de l'horizon et de la question, stations à réapprovisionner ou à délester, carte du risque, courbe des vélos attendus d'une station avec son intervalle, fiche des modèles, performance en production et panneau MLOps. L'IA dispose d'un outil `forecast_station` qui comprend « dans 3 h » ou « à 18h ». Les prévisions suivent la grille de la collecte : 1 à 6 h après le dernier snapshot, à l'heure pile (« à 14h30 » est ramené à 14h, et l'heure visée est toujours affichée).
 
 ![Prévision d'une station : vélos attendus avec leur intervalle de 80 %, risques de vide et de plein par heure](assets/06_forecast.png)
@@ -145,7 +158,12 @@ Dans l'app (mode Temps réel) : choix de l'horizon et de la question, stations �
 | **Monitoring** | AUC vide/pleine, erreur et couverture des vélos par jour, horizon et version ; calibration ; dérive des features (PSI) |
 | **Pilotage** | panneau « MLOps » de l'app : modèle en production, historique des entraînements, bouton « Lancer un entraînement » (mot de passe administrateur) qui déclenche le workflow GitHub `train`. Rien n'est entraîné dans l'app |
 
-Historique réel des entraînements : une dérive météo (PSI > 0,25 sur la température et le vent) déclenche deux réentraînements automatiques ; le premier challenger, moins bon que le champion, est rejeté, le second le bat et ajoute la prévision du nombre de vélos.
+Historique réel des entraînements, du 3 novembre au 8 décembre 2026 : environ 50 réentraînements automatiques, 6 promotions, aucune régression publiée.
+
+- **3 → 24 novembre** : la dérive météo de l'automne (PSI > 0,25 sur la température et le vent) déclenche un réentraînement chaque jour. Tant que l'historique s'allonge (20 → 34 jours), les challengers battent régulièrement le champion : 6 promotions, l'AUC « vide » passe de 0,910 à 0,924 et l'erreur sur les vélos de 3,41 à 2,93 (−14 %).
+- **Depuis le 25 novembre** : la règle d'âge (modèle de plus de 7 jours) prend le relais. Les challengers, entraînés sur 37 à 54 jours, sont à égalité avec le champion du 18 novembre et perdent de peu sur au moins une question : ils sont tous rejetés, le champion reste servi.
+
+Ces scores sont mesurés chacun sur le jeu de test de son entraînement : ils montrent une tendance. La décision, elle, compare champion et challenger sur les mêmes lignes.
 
 ![Panneau MLOps : modèle en production et historique des entraînements](assets/07_mlops.png)
 
@@ -270,6 +288,7 @@ GitHub Actions utilise le secret `AWS_ROLE_ARN` (OIDC) et les variables `S3_BUCK
 - Le modèle de prévision a besoin de plusieurs jours de collecte pour apprendre les habitudes de chaque jour de la semaine.
 - Les prévisions partent du dernier snapshot horaire, pas de l'instant exact de la question, et ne visent que des heures pleines : la réalité n'étant observée qu'à chaque collecte, une prévision pour 14h30 ne pourrait être ni apprise ni vérifiée. Plus de finesse demanderait une collecte plus fréquente.
 - Le nombre de vélos reste difficile à prévoir à quelques heures : la persistance est une baseline très forte, et le modèle « vélos » n'est servi que lorsqu'il la bat (les questions vide / pleine, elles, la battent nettement).
-- Champion / challenger compare les modèles sur la période de test la plus récente : sur peu de jours, la décision reste sensible au bruit.
+- Champion / challenger compare les modèles sur la période de test la plus récente : sur peu de jours, la décision reste sensible au bruit. La comparaison est stricte, sans marge de tolérance : à égalité, le champion est toujours conservé, et la règle d'âge relance alors un entraînement chaque jour sans changer le modèle servi.
+- Une dérive saisonnière attendue (la météo de l'automne) déclenche elle aussi un réentraînement quotidien.
 - L'agent opérateur estime les distances à vol d'oiseau (2 km maximum), sans itinéraire réel.
 - La météo de l'heure prédite est une prévision au moment de la prédiction, mais une valeur observée à l'entraînement : un léger écart est possible.
